@@ -144,6 +144,36 @@ describe('SSRF Protection', () => {
   test('blocks invalid URLs', () => {
     expect(isInternalUrl('not-a-url')).toBe(true);
   });
+
+  // Regression tests for the A6 literal-encoding bypasses that the previous
+  // string-regex implementation missed.
+  test('blocks alternate IPv4 literal encodings of 127.0.0.1 (A6b)', () => {
+    expect(isInternalUrl('http://2130706433/')).toBe(true);   // decimal
+    expect(isInternalUrl('http://0x7f000001/')).toBe(true);   // hex
+    expect(isInternalUrl('http://017700000001/')).toBe(true); // octal
+    expect(isInternalUrl('http://0x7f.0x0.0x0.0x1/')).toBe(true); // dotted hex
+  });
+
+  test('blocks IPv4-mapped IPv6 loopback (A6c)', () => {
+    expect(isInternalUrl('http://[::ffff:127.0.0.1]/')).toBe(true);
+    expect(isInternalUrl('http://[::ffff:7f00:1]/')).toBe(true);
+  });
+
+  test('blocks trailing-dot localhost/loopback (A6d)', () => {
+    expect(isInternalUrl('http://localhost./')).toBe(true);
+    expect(isInternalUrl('http://127.0.0.1./')).toBe(true);
+  });
+
+  test('blocks additional internal ranges (A6e)', () => {
+    expect(isInternalUrl('http://100.64.0.1/')).toBe(true);  // CGNAT 100.64/10
+    expect(isInternalUrl('http://198.18.0.1/')).toBe(true);  // benchmarking 198.18/15
+    expect(isInternalUrl('http://192.0.0.1/')).toBe(true);   // 192.0.0/24
+  });
+
+  test('still allows genuinely public alternate-encoded addresses', () => {
+    expect(isInternalUrl('http://134744072/')).toBe(false);  // 8.8.8.8 as decimal
+    expect(isInternalUrl('http://0x08080808/')).toBe(false); // 8.8.8.8 as hex
+  });
 });
 
 describe('Input Sanitization', () => {

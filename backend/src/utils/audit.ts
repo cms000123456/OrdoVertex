@@ -18,7 +18,8 @@ export type AuditAction =
   | 'saml_config.delete'
   | 'system.settings_update'
   | 'admin.workflow_move'
-  | 'admin.workflow_toggle';
+  | 'admin.workflow_toggle'
+  | 'auth.mfa_backup_login';
 
 export interface AuditContext {
   actorId: string;

@@ -5,7 +5,7 @@ import { authMiddleware, AuthRequest } from '../utils/auth';
 const authenticateToken = authMiddleware;
 import { encryptJSON, decryptJSON } from '../utils/encryption';
 import { getVaultSecret, validateVaultConnection, VaultConfig } from '../utils/vault';
-import { isInternalUrl } from '../utils/security';
+import { isInternalUrlResolved } from '../utils/security';
 import { parsePagination, validateUUID, handleValidationErrors } from '../utils/response';
 import { logAudit } from '../utils/audit';
 import logger from '../utils/logger';
@@ -626,7 +626,7 @@ router.post('/:id/decrypt', validateUUID(), handleValidationErrors, authenticate
 router.post('/test-vault', authenticateToken, asyncHandler(async (req: AuthRequest, res) => {
   const { url, token, namespace } = req.body;
 
-  if (url && isInternalUrl(url)) {
+  if (url && await isInternalUrlResolved(url)) {
     return errorResponse(res, 'Access to internal addresses is not allowed', 400);
   }
 

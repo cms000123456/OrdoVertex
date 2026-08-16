@@ -2,10 +2,27 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { validateEnvOrExit } from './utils/env-validation';
+import { validateSecurityEnv } from './utils/security';
 import { prisma } from './prisma';
 
 // Validate environment before anything else
 validateEnvOrExit();
+
+// Production-only security posture checks (HTTPS, weak admin password, secret
+// lengths). Previously this function was defined but never called (A11), so
+// none of these checks ran. Fail fast in production; warn in development.
+const securityIssues = validateSecurityEnv();
+if (securityIssues.length > 0) {
+  if (process.env.NODE_ENV === 'production') {
+    // eslint-disable-next-line no-console
+    console.error('Security configuration errors (refusing to start):');
+    for (const issue of securityIssues) console.error(`  - ${issue}`);
+    process.exit(1);
+  } else {
+    // eslint-disable-next-line no-console
+    for (const issue of securityIssues) console.warn(`[security] ${issue}`);
+  }
+}
 
 import { Server } from 'http';
 import { registerAllNodes } from './nodes';
@@ -160,8 +177,10 @@ async function main() {
     // Register all nodes
     registerAllNodes();
 
-    // Initialize scheduler
-    await scheduler.initialize();
+    // NOTE: scheduler.initialize() is intentionally NOT called here. It runs
+    // only in the worker process (worker.ts) so that cron schedules fire once
+    // instead of twice (api + worker both registering node-cron tasks caused
+    // duplicate queued executions). See F4.
 
     // Test database connection
     await prisma.$connect();

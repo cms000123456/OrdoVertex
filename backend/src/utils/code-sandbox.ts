@@ -19,7 +19,13 @@ import { getErrorMessage } from './error-helper';
  * - Resource limits: Timeout and memory constraints
  * 
  * NOTE: vm2 was considered but has known security vulnerabilities. We use Node.js
- * built-in vm module with strict isolation instead.
+ * built-in vm module. IMPORTANT: node:vm is NOT a security boundary per the
+ * Node.js documentation — host-realm objects passed into the context can be
+ * used to reach the host Function constructor. The primary mitigation is that
+ * code/pythonCode node parameters are never template-resolved (see executor.ts
+ * NO_TEMPLATE_PARAMS), so unauthenticated webhook input cannot inject source
+ * into the sandbox. For true isolation, code execution should move to a
+ * separate process with no host realm references (future work).
  */
 
 // Maximum execution time in milliseconds
@@ -36,8 +42,10 @@ const BLOCKED_JS_PATTERNS = [
   /\b(process|global|globalThis|window|document|navigator|__dirname|__filename|module|exports|require)\b/,
   // Eval and similar
   /\b(eval|Function|setTimeout|setInterval|clearTimeout|clearInterval)\s*\(/,
-  // Prototype pollution
+  // Prototype pollution and constructor-based sandbox escapes
   /__proto__|constructor\s*\[\s*['"`]prototype['"`]\s*\]/i,
+  // Block bare constructor access off host objects (Error.constructor etc.)
+  /\.constructor\b/,
   // Dangerous constructors
   /new\s+(Process|ChildProcess|Server|Socket|Agent|Worker)/i,
   // VM escape attempts
@@ -135,93 +143,76 @@ export function validatePythonCode(code: string): { valid: boolean; error?: stri
   return { valid: true };
 }
 
+// Bootstrap run INSIDE the vm context. It uses only the context's own realm
+// intrinsics (globalThis.JSON, Array, etc.) to build `items`, `$` and a
+// log-buffering `console`. Crucially it introduces NO host-realm object into
+// the sandbox, so every `.constructor` chain a user can reach stays within the
+// sandbox realm — where `Function` builds functions whose global is the
+// sandbox global (no `process`, no `require`), not the host's.
+const SANDBOX_BOOTSTRAP = `
+  (function () {
+    var g = globalThis;
+    var items = g.JSON.parse(g.__itemsJson);
+    delete g.__itemsJson;
+    g.items = items;
+    g.__logs = [];
+    var record = function (level) {
+      return function () {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) {
+          var a = arguments[i];
+          try { parts.push(typeof a === 'string' ? a : g.JSON.stringify(a)); }
+          catch (e) { parts.push(String(a)); }
+        }
+        if (g.__logs.length < 1000) g.__logs.push(level + ':' + parts.join(' '));
+      };
+    };
+    g.console = { log: record('log'), info: record('info'), warn: record('warn'), error: record('error') };
+    g.$ = {
+      item: function (index) { var it = items[index || 0]; return (it && it.json) || {}; },
+      all: function () { return items; },
+      first: function () { var it = items[0]; return (it && it.json) || {}; },
+      last: function () { var it = items[items.length - 1]; return (it && it.json) || {}; },
+    };
+  })();
+`;
+
 /**
- * Creates a secure context for JavaScript execution
- * Only allows safe built-in objects, no Node.js APIs
+ * Creates a secure context for JavaScript execution.
+ *
+ * SECURITY: node:vm is NOT a security boundary when host-realm objects are
+ * placed into the context — any host object exposes the host `Function`
+ * constructor via `.constructor` (dot OR bracket access), and host `Function`
+ * builds code whose global is the host global, reaching `process` and every
+ * secret in the API process. The previous implementation injected host
+ * constructors (Error, Promise, Array, ...) and host helper objects, so
+ * `Error['constructor']('return this.process')()` escaped.
+ *
+ * This version injects NO host object. It starts from an empty context — which
+ * already owns a full set of realm intrinsics (Date, Array, Object, Error,
+ * Promise, Math, JSON, parseInt, ...) — and runs a bootstrap that builds
+ * `items`, `$` and a buffering `console` using only those in-realm intrinsics.
+ * `items` crosses the boundary as a JSON string (a primitive), so no host
+ * reference enters the sandbox. A user reaching `Error['constructor']` now gets
+ * the sandbox realm's Function, whose global has no `process`.
+ *
+ * This is defense-in-depth beneath the primary mitigation in executor.ts
+ * (code/pythonCode params are never template-resolved).
  */
 function createSecureContext(items: any[]): any {
-  // Create a context with only safe globals
-  const context = {
-    // Input data
-    items,
-    
-    // Safe console (redirected to server logs)
-    console: {
-      log: (...args: any[]) => logger.info('[Code Node]', ...args),
-      error: (...args: any[]) => logger.error('[Code Node]', ...args),
-      warn: (...args: any[]) => logger.warn('[Code Node]', ...args),
-      info: (...args: any[]) => logger.info('[Code Node]', ...args),
-    },
-    
-    // Safe built-in objects (no prototype pollution)
-    Math,
-    JSON: {
-      parse: JSON.parse,
-      stringify: JSON.stringify,
-    },
-    Date,
-    Array,
-    Object: {
-      keys: Object.keys,
-      values: Object.values,
-      entries: Object.entries,
-      assign: Object.assign,
-      freeze: Object.freeze,
-      seal: Object.seal,
-      create: Object.create,
-      defineProperty: Object.defineProperty,
-      defineProperties: Object.defineProperties,
-      getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
-      getOwnPropertyDescriptors: Object.getOwnPropertyDescriptors,
-      getOwnPropertyNames: Object.getOwnPropertyNames,
-      getOwnPropertySymbols: Object.getOwnPropertySymbols,
-      getPrototypeOf: Object.getPrototypeOf,
-      setPrototypeOf: Object.setPrototypeOf,
-      is: Object.is,
-      preventExtensions: Object.preventExtensions,
-      isExtensible: Object.isExtensible,
-      isSealed: Object.isSealed,
-      isFrozen: Object.isFrozen,
-    },
-    String,
-    Number,
-    Boolean,
-    RegExp,
-    Error,
-    TypeError,
-    RangeError,
-    SyntaxError,
-    ReferenceError,
-    Promise,
-    Set,
-    Map,
-    WeakSet,
-    WeakMap,
-    Symbol,
-    parseInt,
-    parseFloat,
-    isNaN,
-    isFinite,
-    encodeURI,
-    decodeURI,
-    encodeURIComponent,
-    decodeURIComponent,
-    escape,
-    unescape,
-    
-    // Helper functions (jQuery-style accessors)
-    $: {
-      item: (index: number = 0) => items[index]?.json || {},
-      all: () => items,
-      first: () => items[0]?.json || {},
-      last: () => items[items.length - 1]?.json || {},
-    },
-    
-    // Result capture
-    _result: undefined,
-  };
+  const context: any = { __itemsJson: JSON.stringify(items ?? []) };
+  vm.createContext(context);
+  // Build in-realm helpers. Bounded time; this is our own trusted bootstrap.
+  vm.runInContext(SANDBOX_BOOTSTRAP, context, { timeout: 1000, displayErrors: false } as any);
+  return context;
+}
 
-  return vm.createContext(context);
+/** Flush buffered sandbox console output to the host logger after execution. */
+function flushSandboxLogs(context: any): void {
+  const logs = context?.__logs;
+  if (Array.isArray(logs)) {
+    for (const line of logs) logger.info('[Code Node]', String(line));
+  }
 }
 
 /**

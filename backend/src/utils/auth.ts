@@ -55,10 +55,12 @@ export function generateToken(userId: string, email: string, role?: string): str
 }
 
 export function verifyToken(token: string): { id: string; email: string; role?: string } {
-  return jwt.verify(token, JWT_SECRET_KEY) as { id: string; email: string; role?: string };
+  // Pin the algorithm to HS256 so a token cannot dictate its own verification
+  // algorithm (defense against alg-confusion — A16). We only ever sign HS256.
+  return jwt.verify(token, JWT_SECRET_KEY, { algorithms: ['HS256'] }) as { id: string; email: string; role?: string };
 }
 
-export function authMiddleware(req: Request, res: Response, next: NextFunction) {
+export async function authMiddleware(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   const apiKey = req.headers['x-api-key'] as string;
 
@@ -67,7 +69,22 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
     try {
       const token = authHeader.substring(7);
       const decoded = verifyToken(token);
-      req.user = { id: decoded.id, email: decoded.email, role: decoded.role };
+
+      // A valid signature is not enough: the user may have been deleted or
+      // disabled since the token was issued. Re-check against the database so
+      // a still-valid JWT for a removed account is rejected (A7). The API-key
+      // path already does this; the JWT path previously did not.
+      const user = await prisma.user.findUnique({
+        where: { id: decoded.id },
+        select: { id: true, email: true, role: true, deletedAt: true },
+      });
+      if (!user || user.deletedAt) {
+        return res.status(401).json({ error: 'Invalid token' });
+      }
+
+      // Use the current role from the database, not the (possibly stale) role
+      // frozen into the token at issue time, so a demotion takes effect at once.
+      req.user = { id: user.id, email: user.email, role: user.role ?? undefined };
       return next();
     } catch {
       return res.status(401).json({ error: 'Invalid token' });

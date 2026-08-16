@@ -4,7 +4,7 @@ import { prisma } from '../../prisma';
 import { validateExpression } from '../../utils/safe-eval';
 import { decryptJSON } from '../../utils/encryption';
 import { resolveOllamaUrl } from '../../utils/ollama-url';
-import { isInternalUrl } from '../../utils/security';
+import { isInternalUrlResolved } from '../../utils/security';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenerativeAI } from '@google/generative-ai';
@@ -100,7 +100,7 @@ const builtInTools: Record<string, Tool> = {
     },
     execute: async (params: any) => {
       const url = params.url;
-      if (typeof url !== 'string' || isInternalUrl(url)) {
+      if (typeof url !== 'string' || await isInternalUrlResolved(url)) {
         return { error: 'Access to internal or invalid URLs is not allowed' };
       }
       const axios = (await import('axios')).default;
@@ -444,7 +444,7 @@ export const aiAgentNode: NodeType = {
       const memoryKeyTemplate = context.getNodeParameter('memoryKey', '{{ $executionId }}') as string;
       const enableTools = context.getNodeParameter('enableTools', true) as boolean;
       const selectedTools = context.getNodeParameter('selectedTools', []) as string[];
-      const maxIterations = context.getNodeParameter('maxIterations', 5) as number;
+      const maxIterations = Math.min(context.getNodeParameter('maxIterations', 5) as number, 25);
       const jsonMode = context.getNodeParameter('jsonMode', false) as boolean;
 
       // Get input
@@ -454,8 +454,10 @@ export const aiAgentNode: NodeType = {
       const inputData = items[0]?.json || {};
       const userMessage = inputData[inputField] || inputData.message || inputData.input || inputData.text || staticPrompt || JSON.stringify(inputData);
 
-      // Resolve memory key
-      const memoryKey = memoryKeyTemplate.replace('{{ $executionId }}', context.executionId ?? '');
+      // Resolve memory key — scope by userId to prevent cross-tenant history leak.
+      // Without userId scoping, two users who happen to use the same static
+      // memoryKey string would share conversation history.
+      const memoryKey = `${context.userId}:${memoryKeyTemplate.replace('{{ $executionId }}', context.executionId ?? '')}`;
 
       // Get API key (only for providers that need it)
       let apiKey = '';
@@ -751,6 +753,15 @@ export const aiAgentNode: NodeType = {
           context.getNodeParameter('ollamaUrl', 'http://localhost:11434') as string
         );
 
+        // SSRF protection — check the resolved URL (resolveOllamaUrl may rewrite
+        // localhost to the Docker bridge gateway, so check the rewritten form)
+        if (await isInternalUrlResolved(ollamaUrl)) {
+          return {
+            success: false,
+            error: 'Access to internal addresses and cloud metadata services is not allowed'
+          };
+        }
+
         const axios = (await import('axios')).default;
         const result = await axios.post(`${ollamaUrl}/api/chat`, {
           model,
@@ -774,7 +785,7 @@ export const aiAgentNode: NodeType = {
       } else {
         // Custom provider
         const customUrl = context.getNodeParameter('customUrl', '') as string;
-        if (isInternalUrl(customUrl)) {
+        if (await isInternalUrlResolved(customUrl)) {
           return {
             success: false,
             error: 'Access to internal or invalid URLs is not allowed'

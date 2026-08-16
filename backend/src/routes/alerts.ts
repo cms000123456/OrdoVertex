@@ -3,7 +3,7 @@ import { prisma } from '../prisma';
 import { authMiddleware } from '../utils/auth';
 import { sendEmail } from '../utils/email-sender';
 import { rateLimit } from '../utils/rate-limit';
-import { isInternalUrl } from '../utils/security';
+import { isInternalUrlResolved } from '../utils/security';
 import { successResponse, errorResponse, parsePagination } from '../utils/response';
 import { asyncHandler } from '../utils/async-handler';
 
@@ -39,7 +39,7 @@ const VALID_CONDITION_TYPES = ['threshold', 'status', 'duration', 'error_rate'];
 const VALID_NOTIFY_CHANNELS = ['email', 'webhook', 'slack', 'in_app'];
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function validateAlertInput(body: Record<string, unknown>): { valid: boolean; error?: string } {
+async function validateAlertInput(body: Record<string, unknown>): Promise<{ valid: boolean; error?: string }> {
   if (!body.name || typeof body.name !== 'string' || body.name.length < 1 || body.name.length > 200) {
     return { valid: false, error: 'Name is required and must be 1-200 characters' };
   }
@@ -57,7 +57,7 @@ function validateAlertInput(body: Record<string, unknown>): { valid: boolean; er
       if (url.protocol !== 'http:' && url.protocol !== 'https:') {
         return { valid: false, error: 'webhookUrl must use http or https protocol' };
       }
-      if (isInternalUrl(body.webhookUrl as string)) {
+      if (await isInternalUrlResolved(body.webhookUrl as string)) {
         return { valid: false, error: 'webhookUrl must not point to internal addresses' };
       }
     } catch {
@@ -74,7 +74,7 @@ function validateAlertInput(body: Record<string, unknown>): { valid: boolean; er
 
 // Create alert
 router.post('/', authMiddleware, asyncHandler(async (req, res) => {
-  const validation = validateAlertInput(req.body);
+  const validation = await validateAlertInput(req.body);
   if (!validation.valid) {
     return errorResponse(res, validation.error || 'Invalid input', 400);
   }

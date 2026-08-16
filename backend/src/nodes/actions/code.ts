@@ -13,7 +13,11 @@ import {
  * SECURITY NOTICE: This node executes user-provided code. The following security
  * measures are in place:
  * 
- * 1. JavaScript execution uses vm2 sandbox with NO Node.js API access
+ * 1. JavaScript execution uses Node.js vm module (NOT vm2 — vm2 has known
+ *    vulnerabilities; see code-sandbox.ts for the isolation model). node:vm
+ *    is not a security boundary; the primary mitigation is that code params
+ *    are never template-resolved, so unauthenticated input cannot inject
+ *    source into the sandbox.
  * 2. Python execution restricts imports to a whitelist of safe modules
  * 3. Static analysis blocks dangerous patterns (file system, network, eval, etc.)
  * 4. Execution timeout (30 seconds default)

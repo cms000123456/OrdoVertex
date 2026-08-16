@@ -2,9 +2,15 @@ import { Router } from 'express';
 import axios from 'axios';
 import { asyncHandler } from '../utils/async-handler';
 import { resolveOllamaUrl } from '../utils/ollama-url';
+import { authMiddleware, adminMiddleware } from '../utils/auth';
+import { isInternalUrlResolved } from '../utils/security';
 import logger from '../utils/logger';
 
 const router = Router();
+
+// Require an authenticated admin session. Ollama model listing can be pointed at
+// an arbitrary URL, so it must not be reachable pre-auth (SSRF surface).
+router.use(authMiddleware, adminMiddleware);
 
 /**
  * Proxy to Ollama's /api/tags endpoint to list locally installed models.
@@ -19,6 +25,11 @@ router.get('/models', asyncHandler(async (req, res) => {
   url = url.trim();
   if (url.endsWith('/')) {
     url = url.slice(0, -1);
+  }
+
+  // SSRF protection — block internal addresses and cloud metadata endpoints
+  if (await isInternalUrlResolved(url)) {
+    return res.status(400).json({ success: false, error: { message: 'Access to internal addresses and cloud metadata services is not allowed' } });
   }
 
   const targetUrl = resolveOllamaUrl(url);

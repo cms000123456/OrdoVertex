@@ -296,6 +296,14 @@ export class WorkflowExecutor {
       }
 
       // Prepare execution context
+      // Parameters whose values are source code must NEVER be template-resolved.
+      // resolveExpression splices {{ $json.* }} values via raw string substitution
+      // (executor.ts:84-87), so allowing templates in code params lets an
+      // attacker-controlled input field inject arbitrary source into the sandbox.
+      // This is the load-bearing mitigation for the unauthenticated RCE chain
+      // (webhook -> executor template resolution -> Code node -> vm).
+      const NO_TEMPLATE_PARAMS = new Set(['code', 'pythonCode']);
+
       const nodeContext: NodeExecuteContext = {
         node,
         items: inputItems,
@@ -303,6 +311,9 @@ export class WorkflowExecutor {
         getInputData: () => inputItems,
         getNodeParameter: (name: string, fallback?: any) => {
           const rawValue = node.parameters?.[name] ?? fallback;
+          if (NO_TEMPLATE_PARAMS.has(name)) {
+            return rawValue;
+          }
           return resolveExpression(rawValue, inputItems);
         },
         continueOnFail: () => false

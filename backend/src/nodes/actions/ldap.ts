@@ -287,10 +287,11 @@ export const ldapNode: NodeType = {
     }
   ],
   execute: async (context) => {
-    const client = ldap.createClient({
+    const ldapTimeout = context.getNodeParameter('timeout', 10000) as number;
+    let client = ldap.createClient({
       url: context.getNodeParameter('serverUrl', 'ldap://localhost:389') as string,
-      timeout: context.getNodeParameter('timeout', 10000) as number,
-      connectTimeout: context.getNodeParameter('timeout', 10000) as number,
+      timeout: ldapTimeout,
+      connectTimeout: ldapTimeout,
     });
 
     try {
@@ -315,10 +316,18 @@ export const ldapNode: NodeType = {
         const credData = decryptJSON(credential.data, credential.iv);
         bindDn = credData.bindDn || credData.username;
         bindPassword = credData.password;
-        
-        // Reconfigure client with credential URL
-        client.destroy();
+
+        // Reconfigure client with credential URL. The previous code destroyed
+        // the client and then bound on the dead handle, so credential mode
+        // always failed (B11). Recreate a live client on the credential URL
+        // before binding.
         const url = credData.url || credData.serverUrl || 'ldap://localhost:389';
+        client.destroy();
+        client = ldap.createClient({
+          url,
+          timeout: ldapTimeout,
+          connectTimeout: ldapTimeout,
+        });
       } else {
         bindDn = context.getNodeParameter('bindDn', '') as string;
         bindPassword = context.getNodeParameter('bindPassword', '') as string;
@@ -353,6 +362,26 @@ export const ldapNode: NodeType = {
           const value = item[key] || '';
           // Escape the value to prevent LDAP injection
           return escapeLdapFilter(String(value));
+        });
+      };
+
+      // Distinguished-name escaping (RFC 4514). Filter escaping is NOT correct
+      // for a DN: a value spliced into a DN must escape , + " \ < > ; = , a
+      // leading space or #, and a trailing space, or an attacker value can
+      // inject extra RDN components (DN injection, B8). Only the substituted
+      // value is escaped — the structural separators in the DN template are
+      // left intact.
+      const escapeLdapDN = (str: string): string => {
+        let out = str.replace(/\\/g, '\\5c').replace(/([,+"<>;=])/g, '\\$1').replace(new RegExp(String.fromCharCode(0), 'g'), '\\00');
+        if (out.startsWith(' ') || out.startsWith('#')) out = '\\' + out;
+        if (out.endsWith(' ')) out = out.slice(0, -1) + '\\ ';
+        return out;
+      };
+
+      const replaceVarsDN = (str: string): string => {
+        return str.replace(/\{\{\s*\$input\.(\w+)\s*\}\}/g, (_, key) => {
+          const value = item[key] || '';
+          return escapeLdapDN(String(value));
         });
       };
 
@@ -468,7 +497,7 @@ export const ldapNode: NodeType = {
         }
 
         case 'add': {
-          const entryDn = replaceVars(context.getNodeParameter('entryDn', '') as string);
+          const entryDn = replaceVarsDN(context.getNodeParameter('entryDn', '') as string);
           let entryAttributes = context.getNodeParameter('entryAttributes', {}) as Record<string, any>;
 
           // Replace template variables in attributes
@@ -488,7 +517,7 @@ export const ldapNode: NodeType = {
         }
 
         case 'modify': {
-          const entryDn = replaceVars(context.getNodeParameter('entryDn', '') as string);
+          const entryDn = replaceVarsDN(context.getNodeParameter('entryDn', '') as string);
           const modifications = context.getNodeParameter('modifications', []) as Array<{
             operation: string;
             attribute: string;
@@ -514,7 +543,7 @@ export const ldapNode: NodeType = {
         }
 
         case 'delete': {
-          const entryDn = replaceVars(context.getNodeParameter('entryDn', '') as string);
+          const entryDn = replaceVarsDN(context.getNodeParameter('entryDn', '') as string);
 
           await new Promise<void>((resolve, reject) => {
             client.del(entryDn, (err) => {
@@ -528,7 +557,7 @@ export const ldapNode: NodeType = {
         }
 
         case 'compare': {
-          const entryDn = replaceVars(context.getNodeParameter('entryDn', '') as string);
+          const entryDn = replaceVarsDN(context.getNodeParameter('entryDn', '') as string);
           const attributeName = context.getNodeParameter('attributeName', '') as string;
           const attributeValue = replaceVars(context.getNodeParameter('attributeValue', '') as string);
 
@@ -592,8 +621,8 @@ export const ldapNode: NodeType = {
 
         case 'addToGroup':
         case 'removeFromGroup': {
-          const groupDn = replaceVars(context.getNodeParameter('groupDn', '') as string);
-          const entryDn = replaceVars(context.getNodeParameter('entryDn', '') as string);
+          const groupDn = replaceVarsDN(context.getNodeParameter('groupDn', '') as string);
+          const entryDn = replaceVarsDN(context.getNodeParameter('entryDn', '') as string);
           const memberAttribute = context.getNodeParameter('memberAttribute', 'member') as string;
 
           const change = {
@@ -620,8 +649,8 @@ export const ldapNode: NodeType = {
         }
 
         case 'isMemberOf': {
-          const groupDn = replaceVars(context.getNodeParameter('groupDn', '') as string);
-          const entryDn = replaceVars(context.getNodeParameter('entryDn', '') as string);
+          const groupDn = replaceVarsDN(context.getNodeParameter('groupDn', '') as string);
+          const entryDn = replaceVarsDN(context.getNodeParameter('entryDn', '') as string);
           const memberAttribute = context.getNodeParameter('memberAttribute', 'member') as string;
 
           const isMember = await new Promise<boolean>((resolve, reject) => {

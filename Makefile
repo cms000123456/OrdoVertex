@@ -11,32 +11,32 @@ help:
 	@echo "  make clean    - Remove all containers and volumes"
 
 start:
-	docker-compose up -d
+	docker compose up -d
 	@echo "✅ OrdoVertex is starting..."
 	@echo "📱 Frontend: http://localhost:3000"
 	@echo "🔌 API: http://localhost:3001"
 
 stop:
-	docker-compose down
+	docker compose down
 
 restart:
-	docker-compose restart
+	docker compose restart
 
 logs:
-	docker-compose logs -f
+	docker compose logs -f
 
 build:
-	docker-compose build
+	docker compose build
 
 migrate:
-	docker-compose exec api npx prisma migrate dev
+	docker compose exec api npx prisma migrate dev
 
 shell-api:
-	docker-compose exec api sh
+	docker compose exec api sh
 
 shell-frontend:
-	docker-compose exec frontend sh
+	docker compose exec frontend sh
 
 clean:
-	docker-compose down -v
-	docker-compose rm -f
+	docker compose down -v
+	docker compose rm -f

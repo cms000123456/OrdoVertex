@@ -2,10 +2,9 @@ import { Router } from 'express';
 import { body } from 'express-validator';
 import { prisma } from '../prisma';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
-import { authMiddleware, adminMiddleware, AuthRequest } from '../utils/auth';
+import { authMiddleware, adminMiddleware, AuthRequest, generateToken, verifyPassword } from '../utils/auth';
 import { successResponse, errorResponse, validateUUID, handleValidationErrors } from '../utils/response';
 import { authRateLimit } from '../utils/rate-limit';
 import crypto from 'crypto';
@@ -38,11 +37,6 @@ async function verifyBackupCode(
     }
   }
   return null;
-}
-
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) {
-  throw new Error('JWT_SECRET environment variable is required');
 }
 
 // ==================== MFA Routes ====================
@@ -217,12 +211,28 @@ router.get('/mfa/status', authMiddleware, asyncHandler(async (req: AuthRequest, 
 }));
 
 // Use backup code
+// SECURITY: A backup code is a SECOND factor, not a replacement for the
+// password. The previous implementation accepted {email, backupCode} with no
+// auth and no password check, making a 32-bit backup code a single-factor
+// full-session credential (claude audit A2). Now this route requires the
+// password AND a backup code, so possession of one backup code alone cannot
+// take over an account.
 router.post('/mfa/backup', authRateLimit(), asyncHandler(async (req, res) => {
-  const { email, backupCode } = req.body;
+  const { email, password, backupCode } = req.body;
+
+  if (!email || !password || !backupCode) {
+    return errorResponse(res, 'Email, password, and backup code are required', 400);
+  }
 
   const user = await prisma.user.findUnique({ where: { email } });
-  if (!user || !user.mfaEnabled) {
+  if (!user || !user.mfaEnabled || !user.password) {
     return errorResponse(res, 'Invalid request', 400);
+  }
+
+  // Verify password first — backup code is the second factor, not the only one
+  const passwordValid = await verifyPassword(password, user.password);
+  if (!passwordValid) {
+    return errorResponse(res, 'Invalid credentials', 401);
   }
 
   const mfaSettings = await prisma.mFASettings.findUnique({
@@ -248,12 +258,16 @@ router.post('/mfa/backup', authRateLimit(), asyncHandler(async (req, res) => {
     }
   });
 
-  // Generate auth token
-  const token = jwt.sign(
-    { id: user.id, email: user.email, role: user.role },
-    JWT_SECRET,
-    { expiresIn: '24h' }
-  );
+  // Generate auth token via the shared helper so JWT_EXPIRES_IN is respected
+  const token = generateToken(user.id, user.email, user.role);
+
+  await logAudit({
+    actorId: user.id,
+    action: 'auth.mfa_backup_login',
+    targetType: 'user',
+    targetId: user.id,
+    req: req as any
+  });
 
   return successResponse(res, {
     token,

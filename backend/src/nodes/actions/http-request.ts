@@ -2,7 +2,7 @@ import axios, { AxiosRequestConfig, Method } from 'axios';
 import { prisma } from '../../prisma';
 import { NodeType } from '../../types';
 import { decryptJSON } from '../../utils/encryption';
-import { isInternalUrl } from '../../utils/security';
+import { isInternalUrlResolved } from '../../utils/security';
 import logger from '../../utils/logger';
 import { getErrorMessage } from '../../utils/error-helper';
 
@@ -246,20 +246,23 @@ export const httpRequestNode: NodeType = {
       logger.info(`[HTTP Request] ${method} ${url}`);
 
       // SSRF Protection - Block internal URLs
-      if (isInternalUrl(url)) {
+      if (await isInternalUrlResolved(url)) {
         throw new Error('Access to internal addresses and cloud metadata services is not allowed');
       }
 
+      // Build config with user options spread FIRST, then hard-set the
+      // security-sensitive fields AFTER so they cannot be overridden. This
+      // prevents a workflow author from re-enabling redirects (SSRF) or
+      // overriding the URL to bypass the isInternalUrl check above.
       const config: AxiosRequestConfig = {
+        ...options,
         method: method as Method,
         url,
         httpsAgent: allowUnauthorizedCerts ? { rejectUnauthorized: false } : undefined,
         // Default to text response to handle various APIs
         responseType: 'text',
         // Prevent SSRF bypass via redirects
-        maxRedirects: 0,
-        // Apply user options
-        ...options
+        maxRedirects: 0
       };
       
       // Ensure headers are merged properly

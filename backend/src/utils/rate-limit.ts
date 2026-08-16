@@ -80,6 +80,16 @@ export function rateLimit(options: RateLimitOptions = {}) {
   };
 }
 
+// Parse a positive integer from an env var, falling back to a default when the
+// value is missing or unparseable. Never returns NaN — a NaN limit would make
+// `count > max` always false and silently disable the limiter (fail-open).
+function parsePositiveIntEnv(value: string | undefined, fallback: number): number {
+  if (value === undefined || value === '') return fallback;
+  const parsed = parseInt(value, 10);
+  if (Number.isNaN(parsed) || parsed <= 0) return fallback;
+  return parsed;
+}
+
 // Stricter rate limiting for auth endpoints
 // Configurable via environment variables for development
 export function authRateLimit(options: RateLimitOptions = {}) {
@@ -89,9 +99,9 @@ export function authRateLimit(options: RateLimitOptions = {}) {
   const defaultMax = isDev ? 100 : 5;
   const defaultWindowMs = isDev ? 60 * 1000 : 15 * 60 * 1000; // 1 min in dev, 15 min in prod
   
-  // Allow override via env vars
-  const max = parseInt(process.env.AUTH_RATE_LIMIT_MAX || String(defaultMax), 10);
-  const windowMs = parseInt(process.env.AUTH_RATE_LIMIT_WINDOW_MS || String(defaultWindowMs), 10);
+  // Allow override via env vars (fall back to defaults if unparseable)
+  const max = parsePositiveIntEnv(process.env.AUTH_RATE_LIMIT_MAX, defaultMax);
+  const windowMs = parsePositiveIntEnv(process.env.AUTH_RATE_LIMIT_WINDOW_MS, defaultWindowMs);
   
   return rateLimit({
     windowMs,
@@ -103,8 +113,8 @@ export function authRateLimit(options: RateLimitOptions = {}) {
 
 // API key rate limiting (more permissive)
 export function apiRateLimit(options: RateLimitOptions = {}) {
-  const max = parseInt(process.env.API_RATE_LIMIT_MAX || '60', 10);
-  const windowMs = parseInt(process.env.API_RATE_LIMIT_WINDOW_MS || '60000', 10);
+  const max = parsePositiveIntEnv(process.env.API_RATE_LIMIT_MAX, 60);
+  const windowMs = parsePositiveIntEnv(process.env.API_RATE_LIMIT_WINDOW_MS, 60000);
   
   return rateLimit({
     windowMs,
