@@ -1,5 +1,6 @@
 import { NodeType } from '../../types';
 import { getErrorMessage } from '../../utils/error-helper';
+import { isInternalUrlResolved } from '../../utils/security';
 import nodemailer from 'nodemailer';
 
 export const sendEmailNode: NodeType = {
@@ -252,6 +253,15 @@ export const sendEmailNode: NodeType = {
       if (bcc) mailOptions.bcc = replaceVars(bcc);
 
       if (attachments && attachments.length > 0) {
+        // SSRF protection: nodemailer fetches `url`/`href` attachments server-side.
+        // These are expression-resolved (attacker-steerable via webhook input), so
+        // validate any URL attachment before it is fetched.
+        for (const att of attachments) {
+          const url = att?.url || att?.href;
+          if (url && await isInternalUrlResolved(String(url))) {
+            throw new Error('Access to internal addresses and cloud metadata services is not allowed');
+          }
+        }
         mailOptions.attachments = attachments.map(att => ({
           filename: att.filename,
           content: att.content,

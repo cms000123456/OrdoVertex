@@ -93,7 +93,6 @@ const ALLOWED_PYTHON_MODULES = [
   'uuid',
   'copy',
   'pprint',
-  'inspect', // Limited introspection
   'types',
   'enum',
   'dataclasses',
@@ -366,7 +365,7 @@ allowed_builtins = [
     'abs', 'all', 'any', 'ascii', 'bin', 'bool', 'bytearray', 'bytes',
     'callable', 'chr', 'classmethod', 'complex', 'delattr', 'dict', 'dir',
     'divmod', 'enumerate', 'filter', 'float', 'format', 'frozenset',
-    'getattr', 'globals', 'hasattr', 'hash', 'help', 'hex', 'id',
+    'globals', 'hasattr', 'hash', 'help', 'hex', 'id',
     'input', 'int', 'isinstance', 'issubclass', 'iter', 'len', 'list',
     'locals', 'map', 'max', 'memoryview', 'min', 'next', 'object',
     'oct', 'ord', 'pow', 'print', 'property', 'range', 'repr',

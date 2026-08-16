@@ -1,6 +1,7 @@
 import { NodeType } from '../../types';
 import { prisma } from '../../prisma';
 import { decryptJSON } from '../../utils/encryption';
+import { isInternalUrlResolved } from '../../utils/security';
 
 
 export const googleChatNode: NodeType = {
@@ -165,6 +166,16 @@ export const googleChatNode: NodeType = {
         return {
           success: false,
           error: 'No webhook URL configured. Select a saved webhook or paste a URL directly.'
+        };
+      }
+
+      // SSRF protection — block internal addresses and cloud metadata endpoints.
+      // The webhook URL is expression-resolved (attacker-steerable via webhook
+      // input), so it must be validated before the outbound POST.
+      if (await isInternalUrlResolved(webhookUrl)) {
+        return {
+          success: false,
+          error: 'Access to internal addresses and cloud metadata services is not allowed'
         };
       }
 
