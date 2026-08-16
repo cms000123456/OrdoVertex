@@ -567,7 +567,11 @@ router.post('/:id/decrypt', validateUUID(), handleValidationErrors, authenticate
     where: { id, deletedAt: null }
   });
 
-  if (!credential || !(await canAccessCredential(userId, credential))) {
+  // Revealing plaintext secrets requires manage rights (owner, or workspace
+  // admin/editor). A read-only workspace viewer must NOT be able to decrypt
+  // credentials (A19) — canAccessCredential returns true for any membership
+  // regardless of role, so it is the wrong gate for this endpoint.
+  if (!credential || !(await canManageCredential(userId, credential))) {
     return errorResponse(res, 'Credential not found', 404);
   }
 

@@ -2,6 +2,7 @@ import { NodeType } from '../../types';
 import { getErrorMessage } from '../../utils/error-helper';
 import { isInternalUrlResolved } from '../../utils/security';
 import nodemailer from 'nodemailer';
+import path from 'path';
 
 export const sendEmailNode: NodeType = {
   name: 'sendEmail',
@@ -256,10 +257,23 @@ export const sendEmailNode: NodeType = {
         // SSRF protection: nodemailer fetches `url`/`href` attachments server-side.
         // These are expression-resolved (attacker-steerable via webhook input), so
         // validate any URL attachment before it is fetched.
+        // Path-based attachments: restrict to ALLOWED_WATCH_DIRECTORIES to prevent
+        // reading arbitrary local files (e.g. /etc/shadow, .env) and emailing them.
+        const allowedDirs = process.env.ALLOWED_WATCH_DIRECTORIES
+          ? process.env.ALLOWED_WATCH_DIRECTORIES.split(',').map(d => path.resolve(d.trim()))
+          : ['/data'];
+
         for (const att of attachments) {
           const url = att?.url || att?.href;
           if (url && await isInternalUrlResolved(String(url))) {
             throw new Error('Access to internal addresses and cloud metadata services is not allowed');
+          }
+          if (att?.path) {
+            const resolvedPath = path.resolve(String(att.path));
+            const isAllowed = allowedDirs.some(dir => resolvedPath.startsWith(dir + path.sep) || resolvedPath === dir);
+            if (!isAllowed) {
+              throw new Error(`Attachment path '${att.path}' is outside allowed directories. Allowed: ${allowedDirs.join(', ')}`);
+            }
           }
         }
         mailOptions.attachments = attachments.map(att => ({

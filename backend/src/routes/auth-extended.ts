@@ -83,7 +83,7 @@ router.post('/mfa/setup', authMiddleware, asyncHandler(async (req: AuthRequest, 
 }));
 
 // Verify and enable MFA
-router.post('/mfa/verify', authMiddleware, asyncHandler(async (req: AuthRequest, res) => {
+router.post('/mfa/verify', authMiddleware, authRateLimit(), asyncHandler(async (req: AuthRequest, res) => {
   const { token } = req.body;
   const userId = req.user!.id;
 

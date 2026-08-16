@@ -64,6 +64,23 @@ export function createWorker() {
     async (job: Job<WorkflowJob>) => {
       const { workflowId, userId, data, mode } = job.data;
       
+      // SECURITY: verify the userId in the job payload matches the workflow's
+      // actual owner. Without this, anyone who can push to Redis can run any
+      // workflow as any user (B15). The queue payload is not signed, so we
+      // re-check ownership here — the authoritative source is the database.
+      const { prisma } = await import('../prisma');
+      const workflow = await prisma.workflow.findFirst({
+        where: { id: workflowId, deletedAt: null },
+        select: { userId: true }
+      });
+      if (!workflow) {
+        throw new Error(`Workflow not found: ${workflowId}`);
+      }
+      if (workflow.userId !== userId) {
+        logger.error(`❌ Job ${job.id}: userId mismatch — job claims ${userId} but workflow ${workflowId} belongs to ${workflow.userId}. Rejecting.`);
+        throw new Error('Unauthorized: workflow ownership mismatch');
+      }
+      
       logger.info(`🚀 Processing workflow job ${job.id}: ${workflowId} (${mode})`);
       
       try {

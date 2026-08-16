@@ -347,6 +347,30 @@ export function executeSandboxedPython(
   const inputFilePath = path.join('/tmp', inputFileName);
   fs.writeFileSync(inputFilePath, JSON.stringify(inputData), 'utf8');
 
+  // The wrapper is written to a UNIQUE, private script file and that file is
+  // executed — the previous code ran a fixed `/tmp/script.py` that was never
+  // written (so every Python run failed) and, being a predictable world-
+  // writable path, was a local code-execution vector. Random name + 0600.
+  const scriptFileName = `ordovertex_script_${Date.now()}_${Math.random().toString(36).slice(2)}.py`;
+  const scriptFilePath = path.join('/tmp', scriptFileName);
+
+  // Do NOT hand the child process the API's secrets. The parent env carries
+  // JWT_SECRET / ENCRYPTION_KEY / DATABASE_URL etc.; a sandboxed Python node
+  // has no business seeing them. Pass a minimal allow-listed env instead.
+  const scrubbedEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    LANG: process.env.LANG,
+    LC_ALL: process.env.LC_ALL,
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONDONTWRITEBYTECODE: '1',
+    PYTHONPATH: '',
+  };
+
+  const cleanupTempFiles = () => {
+    try { fs.unlinkSync(inputFilePath); } catch {}
+    try { fs.unlinkSync(scriptFilePath); } catch {}
+  };
+
   return new Promise((resolve) => {
     // Create a restricted Python script with security wrapper
     const allowedModulesStr = ALLOWED_PYTHON_MODULES.join(', ');
@@ -355,6 +379,17 @@ export function executeSandboxedPython(
 # SECURITY WRAPPER - Restricted Execution Environment
 import sys
 import json
+
+# Read input data FIRST, while the real open() is still available. (The old
+# wrapper disabled open() before this read and also indexed __builtins__ as a
+# dict when it is a module in __main__, so it raised before any user code ran.)
+input_file_path = sys.argv[1] if len(sys.argv) > 1 else None
+if input_file_path:
+    with open(input_file_path, 'r') as _f:
+        items = json.load(_f)
+else:
+    items = []
+
 # Remove dangerous modules from sys.modules if present
 for mod in ['os', 'sys', 'subprocess', 'socket', 'urllib', 'http', 'ftplib', 'smtplib', 'ssl', 'ctypes', 'mmap', 'code', 'codeop', 'runpy', 'importlib']:
     if mod in sys.modules:
@@ -373,26 +408,21 @@ allowed_builtins = [
     'staticmethod', 'str', 'sum', 'super', 'tuple', 'type', 'vars', 'zip'
 ]
 
+# __builtins__ is a module in __main__ but a dict when imported — normalize.
+_bi = __builtins__ if isinstance(__builtins__, dict) else vars(__builtins__)
+
 # Create restricted builtins
-safe_builtins = {name: __builtins__[name] for name in allowed_builtins if name in __builtins__}
+safe_builtins = {name: _bi[name] for name in allowed_builtins if name in _bi}
 
-# Replace builtins completely
-__builtins__ = safe_builtins
-
-# Disable file operations by overriding open
+# Disable file operations (after input has been read) by overriding open
 class DisabledIO:
     def __init__(self, *args, **kwargs):
         raise IOError("File operations are disabled in Code node")
 
-open = DisabledIO
+safe_builtins['open'] = DisabledIO
 
-# Read input data from temp JSON file passed as first argument
-input_file_path = sys.argv[1] if len(sys.argv) > 1 else None
-if input_file_path:
-    with open(input_file_path, 'r') as f:
-        items = json.load(f)
-else:
-    items = []
+# Replace builtins completely
+__builtins__ = safe_builtins
 
 # Helper functions for data access
 def get_item(index=0):
@@ -434,13 +464,16 @@ except Exception as e:
     let jsonResult: any = null;
     let hasError = false;
     let isFinished = false;
+    let pyshell: PythonShell | null = null;
 
     // Set up timeout
     const timeoutId = setTimeout(() => {
       if (!isFinished) {
         isFinished = true;
+        // Kill the child so untrusted code cannot outlive the timeout.
+        try { pyshell?.kill('SIGKILL'); } catch {}
         // Clean up temp file on timeout
-        try { fs.unlinkSync(inputFilePath); } catch {}
+        cleanupTempFiles();
         resolve({
           success: false,
           output: [],
@@ -450,11 +483,15 @@ except Exception as e:
     }, timeout);
 
     try {
-      const pyshell = new PythonShell('script.py', {
+      // Persist the wrapper to its unique private file, then execute THAT file.
+      fs.writeFileSync(scriptFilePath, pythonScript, { encoding: 'utf8', mode: 0o600 });
+
+      pyshell = new PythonShell(scriptFileName, {
         mode: 'text',
         pythonPath: 'python3',
         scriptPath: '/tmp',
         args: [inputFilePath],
+        env: scrubbedEnv,
       });
 
       pyshell.on('message', (message: string) => {
@@ -490,7 +527,7 @@ except Exception as e:
         if (isFinished) return;
         isFinished = true;
         clearTimeout(timeoutId);
-        try { fs.unlinkSync(inputFilePath); } catch {}
+        cleanupTempFiles();
         resolve({
           success: false,
           output: [],
@@ -502,7 +539,7 @@ except Exception as e:
         if (isFinished) return;
         isFinished = true;
         clearTimeout(timeoutId);
-        try { fs.unlinkSync(inputFilePath); } catch {}
+        cleanupTempFiles();
 
         if (errorOutput && !jsonResult) {
           resolve({
@@ -550,14 +587,14 @@ except Exception as e:
         resolve({ success: true, output: finalOutput });
       });
 
-      // Send the script
-      pyshell.send(pythonScript);
+      // The script runs as a file (with the input path as argv[1]); there is
+      // no stdin protocol, so just close the input stream.
       pyshell.end((err: unknown) => { if (err) logger.error(getErrorMessage(err)); });
     } catch (error: unknown) {
       if (!isFinished) {
         isFinished = true;
         clearTimeout(timeoutId);
-        try { fs.unlinkSync(inputFilePath); } catch {}
+        cleanupTempFiles();
         resolve({
           success: false,
           output: [],

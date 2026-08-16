@@ -1,4 +1,5 @@
-import { executeSandboxedJavaScript } from '../../utils/code-sandbox';
+import { spawnSync } from 'child_process';
+import { executeSandboxedJavaScript, executeSandboxedPython } from '../../utils/code-sandbox';
 
 /**
  * Regression tests for the vm sandbox escape (audit A1 / fix F12).
@@ -73,5 +74,51 @@ describe('Code sandbox — legitimate code still works', () => {
     expect(r.success).toBe(true);
     expect(r.output).toHaveLength(2);
     expect(r.output[1].json).toEqual({ x: 2 });
+  });
+});
+
+/**
+ * Python sandbox tests (fix F18). The Python node was completely broken — it
+ * ran a fixed `/tmp/script.py` that was never written, and the wrapper had two
+ * bugs (open() disabled before the input read; __builtins__ indexed as a dict
+ * when it is a module). These tests would have caught that: they actually run
+ * Python. Skipped automatically where python3 is unavailable so the suite stays
+ * green in minimal environments.
+ */
+const hasPython3 = spawnSync('python3', ['--version']).status === 0;
+const describePy = hasPython3 ? describe : describe.skip;
+
+describePy('Python sandbox — runs and is restricted (F18)', () => {
+  test('a benign Python node executes and returns a value', async () => {
+    const r = await executeSandboxedPython(`results = get_item()['a'] + 1`, [{ json: { a: 5 } }], { timeout: 8000 });
+    expect(r.success).toBe(true);
+    expect(r.output[0].json).toEqual({ value: 6 });
+  });
+
+  test('safe builtins and comprehensions work', async () => {
+    const r = await executeSandboxedPython(
+      `results = {'sum': sum([1,2,3]), 'name': get_item()['name'].upper(), 'sq': [x*x for x in range(3)]}`,
+      [{ json: { name: 'bob' } }], { timeout: 8000 });
+    expect(r.success).toBe(true);
+    expect(r.output[0].json).toEqual({ sum: 6, name: 'BOB', sq: [0, 1, 4] });
+  });
+
+  test('file open is blocked', async () => {
+    const r = await executeSandboxedPython(`results = open('/etc/passwd').read()`, [{ json: {} }], { timeout: 8000 });
+    expect(r.success).toBe(false);
+  });
+
+  test('import os is blocked', async () => {
+    const r = await executeSandboxedPython(`import os\nresults = 1`, [{ json: {} }], { timeout: 8000 });
+    expect(r.success).toBe(false);
+  });
+
+  test('does not leak parent-process secrets into output', async () => {
+    process.env.__SANDBOX_LEAK_CANARY = 'LEAK_CANARY_VALUE';
+    // os.environ is blocked statically; this asserts nothing secret rides along
+    // even through a benign path.
+    const r = await executeSandboxedPython(`results = {'ok': True}`, [{ json: {} }], { timeout: 8000 });
+    delete process.env.__SANDBOX_LEAK_CANARY;
+    expect(JSON.stringify(r.output)).not.toContain('LEAK_CANARY_VALUE');
   });
 });
