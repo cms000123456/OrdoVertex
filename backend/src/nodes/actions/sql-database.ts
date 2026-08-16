@@ -11,6 +11,105 @@ import { decryptJSON } from '../../utils/encryption';
 import logger from '../../utils/logger';
 import { getErrorMessage } from '../../utils/error-helper';
 
+/**
+ * Rewrite SQL placeholders ('?' or '$n') but ONLY those that appear outside of
+ * string literals and comments. A naive global regex (e.g. /\?/g) corrupts
+ * string literals that legitimately contain '?' or '$1' — e.g.
+ * `WHERE name = 'a?b'` would become `WHERE name = 'a$1b'` and shift bindings.
+ *
+ * Skips: single-quoted strings ('...'), double-quoted identifiers ("..."),
+ * backtick-quoted identifiers (`...`), `--` line comments, and `/* ... *\/`
+ * block comments. Handles backslash escapes inside single-quoted strings.
+ */
+function rewritePlaceholdersOutsideStrings(
+  query: string,
+  replacer: (match: string) => string
+): string {
+  let result = '';
+  let i = 0;
+  const n = query.length;
+  while (i < n) {
+    const ch = query[i];
+
+    // Single-quoted string literal
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (query[j] === '\\') { j += 2; continue; }
+        if (query[j] === "'") { j++; break; }
+        j++;
+      }
+      result += query.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // Double-quoted identifier
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < n) {
+        if (query[j] === '"') { j++; break; }
+        j++;
+      }
+      result += query.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // Backtick-quoted identifier
+    if (ch === '`') {
+      let j = i + 1;
+      while (j < n) {
+        if (query[j] === '`') { j++; break; }
+        j++;
+      }
+      result += query.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // Line comment
+    if (ch === '-' && query[i + 1] === '-') {
+      let j = i + 2;
+      while (j < n && query[j] !== '\n') j++;
+      result += query.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // Block comment
+    if (ch === '/' && query[i + 1] === '*') {
+      let j = i + 2;
+      while (j < n && !(query[j] === '*' && query[j + 1] === '/')) j++;
+      j = Math.min(j + 2, n);
+      result += query.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // '?' placeholder
+    if (ch === '?') {
+      result += replacer('?');
+      i++;
+      continue;
+    }
+
+    // '$n' placeholder (only when followed by digits)
+    if (ch === '$') {
+      const m = /^\$\d+/.exec(query.slice(i));
+      if (m) {
+        result += replacer(m[0]);
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    result += ch;
+    i++;
+  }
+  return result;
+}
+
 
 // Connection pools cache
 const postgresPools: Map<string, PostgresPool> = new Map();
@@ -113,12 +212,13 @@ async function executeMSSQL(config: mssql.config, query: string, parameters: any
   });
   
   // Replace $1, $2, etc. or ? with @param1, @param2, etc.
+  // (string-aware: does not touch placeholders inside string literals/comments)
   let mssqlQuery = query;
   if (query.includes('$')) {
-    mssqlQuery = query.replace(/\$(\d+)/g, (match, num) => `@param${num}`);
+    mssqlQuery = rewritePlaceholdersOutsideStrings(query, (match) => `@param${match.slice(1)}`);
   } else if (query.includes('?')) {
     let paramIndex = 0;
-    mssqlQuery = query.replace(/\?/g, () => `@param${++paramIndex}`);
+    mssqlQuery = rewritePlaceholdersOutsideStrings(query, () => `@param${++paramIndex}`);
   }
   
   const result = await request.query(mssqlQuery);
@@ -732,10 +832,11 @@ export const sqlDatabaseNode: NodeType = {
           throw new Error('PostgreSQL connection string is required');
         }
         // Convert MySQL-style ? placeholders to PostgreSQL $1, $2, etc.
+        // (string-aware: does not touch '?' inside string literals/comments)
         let pgQuery = query;
         if (databaseType === 'postgres' && query.includes('?')) {
           let paramIndex = 0;
-          pgQuery = query.replace(/\?/g, () => `$${++paramIndex}`);
+          pgQuery = rewritePlaceholdersOutsideStrings(query, () => `$${++paramIndex}`);
         }
         result = await executePostgres(connectionString, pgQuery, queryParams);
       } else if (databaseType === 'mysql') {
@@ -764,9 +865,10 @@ export const sqlDatabaseNode: NodeType = {
         }
         
         // Convert PostgreSQL-style $1, $2 placeholders to MySQL ?
+        // (string-aware: does not touch '$n' inside string literals/comments)
         let mysqlQuery = query;
         if (query.includes('$')) {
-          mysqlQuery = query.replace(/\$\d+/g, '?');
+          mysqlQuery = rewritePlaceholdersOutsideStrings(query, () => '?');
         }
         result = await executeMySQL(config, mysqlQuery, queryParams);
       } else if (databaseType === 'mssql') {
@@ -807,10 +909,11 @@ export const sqlDatabaseNode: NodeType = {
       } else if (databaseType === 'sqlite') {
         const filePath = context.getNodeParameter('sqliteFilePath', ':memory:') as string;
         // Convert MySQL-style ? placeholders to SQLite $1, $2, etc.
+        // (string-aware: does not touch '?' inside string literals/comments)
         let sqliteQuery = query;
         if (query.includes('?')) {
           let paramIndex = 0;
-          sqliteQuery = query.replace(/\?/g, () => `$${++paramIndex}`);
+          sqliteQuery = rewritePlaceholdersOutsideStrings(query, () => `$${++paramIndex}`);
         }
         result = await executeSQLite(filePath, sqliteQuery, queryParams);
       } else {

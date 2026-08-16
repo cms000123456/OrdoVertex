@@ -258,8 +258,13 @@ export function executeSandboxedJavaScript(
       displayErrors: false,
     });
 
-    // Handle promises (reject them - async not supported)
-    if (result instanceof Promise) {
+    // Surface any buffered console output to the host logger.
+    flushSandboxLogs(context);
+
+    // Handle promises (reject them - async not supported). The result is a
+    // sandbox-realm value, so a cross-realm `instanceof host Promise` would
+    // miss it — detect any thenable instead.
+    if (result && typeof (result as any).then === 'function') {
       return {
         success: false,
         output: [],
@@ -304,7 +309,7 @@ export function executeSandboxedJavaScript(
   } catch (error: unknown) {
     // Sanitize error message to not leak implementation details
     let errorMessage = getErrorMessage(error);
-    
+
     // Replace specific error patterns with generic messages
     if (errorMessage.includes('timeout') || errorMessage.includes('Timeout')) {
       errorMessage = `Code execution timed out after ${timeout}ms`;
